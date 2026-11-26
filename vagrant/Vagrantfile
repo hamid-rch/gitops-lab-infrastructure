@@ -1,4 +1,18 @@
 Vagrant.configure("2") do |config|
+  # -------------------------
+  # Bootstrap Trigger
+  # -------------------------
+
+  config.trigger.after :up, type: :command do |trigger|
+
+    trigger.name = "GitOps Lab Bootstrap"
+    trigger.info = "All VMs are up. Starting bootstrap..."
+
+    trigger.run = {
+      path: File.expand_path("bootstrap.sh", __dir__)
+    }
+
+  end
 
   config.vm.box = "bento/ubuntu-24.04"
   config.vm.box_check_update = false

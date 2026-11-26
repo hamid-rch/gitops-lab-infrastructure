@@ -1,6 +1,6 @@
 # Vagrant Infrastructure
 
-This directory contains the Vagrant configuration used to provision the local infrastructure for the GitOps lab.
+This directory contains the Vagrant configuration used to provision and initialize the local infrastructure for the GitOps lab.
 
 ## Virtual Machines
 
@@ -14,8 +14,22 @@ This directory contains the Vagrant configuration used to provision the local in
 ## Requirements
 
 - VirtualBox
-- Vagrant
+- Vagrant (2.4.9 or compatible version)
 - Ubuntu 24.04 Base Box (`bento/ubuntu-24.04`)
+
+Vagrant's built-in Trigger functionality is used to execute the bootstrap script automatically after the `vagrant up` command completes.
+
+No additional Vagrant plugins are required.
+
+## Project Structure
+
+```text
+vagrant/
+├── Vagrantfile
+├── bootstrap.sh
+├── open-ssh-tabs.sh
+└── README.md
+```
 
 ## Provisioning
 
@@ -25,61 +39,62 @@ Navigate to the Vagrant directory:
 cd vagrant
 ```
 
+Make the scripts executable:
+
+```bash
+chmod +x bootstrap.sh open-ssh-tabs.sh
+```
+
+Validate the Vagrant configuration:
+
+```bash
+vagrant validate
+```
+
 Start all virtual machines:
 
 ```bash
 vagrant up
 ```
 
-Check VM status:
+Vagrant automatically executes `bootstrap.sh` after the `vagrant up` command completes.
+
+## Bootstrap
+
+The `bootstrap.sh` script automates the initial configuration and connectivity checks across all virtual machines.
+
+The script performs the following tasks:
+
+1. Checks that all four virtual machines are running.
+2. Verifies VM stability with consecutive status checks.
+3. Configures `/etc/hosts` on all virtual machines.
+4. Tests network connectivity between all four machines.
+5. Reports successful and failed ping tests.
+6. Returns a non-zero exit code if any validation fails.
+
+### Hosts Configuration
+
+The following host mappings are configured automatically:
+
+| IP Address | Hostnames |
+|---|---|
+| 192.168.56.40 | gitlab, gitlab.lab, registry.gitlab.lab |
+| 192.168.56.41 | k8s-master, k8s-master.lab |
+| 192.168.56.42 | k8s-worker, k8s-worker.lab |
+| 192.168.56.43 | gitlab-runner, gitlab-runner.lab |
+
+### Manual Bootstrap Execution
+
+The bootstrap script can also be executed manually after all virtual machines are running:
 
 ```bash
-vagrant status
+./bootstrap.sh
 ```
+
+The script is designed to be safely executed multiple times.
+
+**Note:** The bootstrap script runs on the host machine and uses Vagrant SSH to configure and test the virtual machines.
 
 ## SSH Access
 
-Connect to individual machines:
-
-```bash
-vagrant ssh gitlab
-vagrant ssh gitlab-runner
-vagrant ssh k8s-master
-vagrant ssh k8s-worker
-```
-
-## VM Management
-
-Stop all machines:
-
-```bash
-vagrant halt
-```
-
-Restart all machines:
-
-```bash
-vagrant reload
-```
-
-Destroy all machines:
-
-```bash
-vagrant destroy -f
-```
-
-## Network
-
-All virtual machines communicate through the VirtualBox Host-Only Network.
-
-Network subnet:
-
-`192.168.56.0/24`
-
-## Notes
-
-- All virtual machines use Ubuntu 24.04.
-- VM provisioning is managed through Vagrant.
-- Kubernetes will be installed using kubeadm.
-- Containerd will be used as the Kubernetes container runtime.
-- GitLab and GitLab Runner will run on separate virtual machines.
+### Open SSH Sessions in
