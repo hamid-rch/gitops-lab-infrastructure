@@ -66,11 +66,10 @@ The `bootstrap.sh` script automates the initial configuration and connectivity c
 The script performs the following tasks:
 
 1. Checks that all four virtual machines are running.
-2. Verifies VM stability with consecutive status checks.
-3. Configures `/etc/hosts` on all virtual machines.
-4. Tests network connectivity between all four machines.
-5. Reports successful and failed ping tests.
-6. Returns a non-zero exit code if any validation fails.
+2. Configures the GitOps Lab host mappings in `/etc/hosts` on each VM.
+3. Runs two ICMP ping probes from each VM to each of the four VM hostnames.
+4. Reports successful and failed connectivity checks.
+5. Returns a non-zero exit code if a VM is stopped or any ping test fails.
 
 ### Hosts Configuration
 
@@ -97,4 +96,16 @@ The script is designed to be safely executed multiple times.
 
 ## SSH Access
 
-### Open SSH Sessions in
+### Open SSH Sessions in GNOME Terminal
+
+Run the helper to open four interactive SSH sessions:
+
+```bash
+./open-ssh-tabs.sh
+```
+
+The helper opens one tab for each VM and requires `gnome-terminal` on the host. To open a single VM session instead, use Vagrant directly, for example:
+
+```bash
+vagrant ssh k8s-master
+```
