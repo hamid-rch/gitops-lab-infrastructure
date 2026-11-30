@@ -1,54 +1,101 @@
 # GitOps Lab Infrastructure
 
-A hands-on DevOps lab for building a Kubernetes platform and implementing a GitLab CI + Argo CD GitOps delivery workflow.
+A hands-on DevOps lab implementing a CI-to-GitOps delivery workflow with self-managed GitLab CE, GitLab Runner, Kubernetes, and Argo CD.
 
-## Project goals
+## Project overview
 
-- Provision reproducible local infrastructure with Vagrant and VirtualBox.
-- Bootstrap an upstream Kubernetes cluster with `kubeadm` and `containerd`.
-- Provide Pod networking with Calico.
-- Expose cluster services on the Host-only network with MetalLB and Traefik Ingress.
-- Deploy Argo CD as the GitOps controller.
-- Add GitLab Omnibus, GitLab Runner, Container Registry, Source Repository, and GitOps Repository in the next phase.
+The lab uses four Vagrant/VirtualBox Ubuntu VMs. A two-node upstream Kubernetes cluster is bootstrapped with `kubeadm`, Calico provides Pod networking, MetalLB allocates a local LoadBalancer IP, and Traefik routes local HTTP/HTTPS traffic to Kubernetes Services.
 
-## Infrastructure overview
+GitLab CE Omnibus and a separate GitLab Runner provide CI and the integrated Container Registry. The application is a static NGINX page whose build metadata displays its version, commit SHA, Pipeline ID, and build time. Argo CD watches the separate GitOps project and reconciles the staging workload.
 
-| Component | Host-only IP | Current role / status |
+## Infrastructure inventory
+
+| Component | Host-only IP / address | Role |
 |---|---:|---|
-| GitLab VM | `192.168.56.40` | VM provisioned; Omnibus configuration pending |
-| Kubernetes Master | `192.168.56.41` | `kubeadm` control plane, Calico, Argo CD, MetalLB, Traefik |
+| GitLab CE Omnibus | `192.168.56.40` | GitLab UI, Git SSH, Container Registry |
+| Kubernetes Master | `192.168.56.41` | Control plane, Calico, Argo CD, MetalLB, Traefik |
 | Kubernetes Worker | `192.168.56.42` | Kubernetes worker and Calico node |
-| GitLab Runner VM | `192.168.56.43` | VM provisioned; Runner registration/configuration pending |
-| MetalLB / Traefik IP | `192.168.56.60` | LoadBalancer IP for HTTP/HTTPS ingress traffic |
+| GitLab Runner | `192.168.56.43` | Group Runner using Docker Executor |
+| Traefik LoadBalancer | `192.168.56.60` | Local Ingress entry point |
 
-**Kubernetes:** `v1.37.2`
+Local hostnames include `gitlab.lab`, `registry.gitlab.lab`, `gitlab-runner.lab`, `k8s-master.lab`, `k8s-worker.lab`, `argocd.lab`, and `app.lab`.
 
-**Container runtime:** `containerd 2.4.2`
+## Technology versions
 
-**CNI:** Calico `v3.33.1`
+| Component | Version |
+|---|---|
+| GitLab CE Omnibus | `19.6.2-ce.0` |
+| GitLab Runner | `19.6.1` |
+| Docker Engine on Runner VM | `29.10.1` |
+| NGINX base image | `1.30.8` |
+| Kubernetes | `v1.37.2` |
+| containerd (Kubernetes nodes) | `2.4.2` |
+| Calico | `v3.33.1` |
+| Tigera Operator | `v1.44.1` |
+| Argo CD | `v3.6.3` |
+| Helm | `v4.3.0` |
+| MetalLB | `0.16.2` |
+| Traefik Helm chart | `42.4.1` |
 
-**GitOps controller:** Argo CD `v3.6.3`
-
-**Load balancer:** MetalLB `0.16.2`
-
-**Ingress controller:** Traefik (Helm chart `42.4.1`)
-
-## Repository structure
+## Repository layout
 
 ```text
 .
-├── HANDOVER.md          # Detailed setup, architecture, commands, validation, and handover notes
-├── README.md            # Project overview and current status
-└── vagrant/
-    ├── Vagrantfile      # Four local VM definitions
-    ├── bootstrap.sh     # VM hosts-file and connectivity bootstrap
-    ├── open-ssh-tabs.sh
-    └── README.md        # Vagrant usage and VM details
+├── README.md
+├── HANDOVER.md
+├── .gitignore
+├── vagrant/
+│   ├── Vagrantfile
+│   ├── bootstrap.sh
+│   ├── open-ssh-tabs.sh
+│   └── README.md
+├── kubernetes/
+│   └── README.md
+└── gitlab/
+    ├── README.md
+    ├── source-app/             # GitLab source-app project snapshot
+    │   ├── .gitlab-ci.yml
+    │   ├── .dockerignore
+    │   ├── Dockerfile
+    │   ├── README.md
+    │   └── site/
+    │       └── index.html.template
+    └── app-gitops/             # GitLab app-gitops project snapshot
+        ├── README.md
+        ├── argocd/
+        │   └── application.yaml
+        └── apps/
+            └── staging/
+                ├── namespace.yaml
+                ├── deployment.yaml
+                ├── service.yaml
+                ├── ingress.yaml
+                ├── configmap.yaml
+                ├── secret.yaml
+                └── pdb.yaml
 ```
+
+The `gitlab/source-app` and `gitlab/app-gitops` directories are presentation copies of the two separate projects hosted in the lab's self-managed GitLab instance. Their nested `.git` directories and commit databases are intentionally omitted; the project source files are included for review. The live projects remain separate repositories in GitLab.
+
+## Current verified status
+
+- Four VMs are provisioned by Vagrant.
+- Kubernetes Master and Worker are both `Ready`.
+- Calico is healthy; cross-node Pod communication passed in both directions with zero packet loss.
+- Argo CD is installed and its private GitOps repository connection reports `Successful`.
+- MetalLB assigns `192.168.56.60` to Traefik.
+- GitLab CE, Registry, and Group Runner are running.
+- Runner smoke test, source validation, image build, and Registry push passed.
+- Both Kubernetes nodes successfully pulled and ran the private SHA-tagged application image.
+- Argo CD Application `nginx-staging` is `Synced` and `Healthy`.
+- Two NGINX replicas are running across the two nodes.
+- `http://app.lab` returned `HTTP 200 OK` and served the expected build metadata.
+
+The remaining CI/CD work is to automate the image-tag update commit from the Source Repository pipeline into the GitOps Repository, then demonstrate `selfHeal`, `prune`, and recovery from an invalid image tag.
 
 ## Quick start
 
-Start the local VMs from the Vagrant directory:
+On the workstation, with VirtualBox and Vagrant installed:
 
 ```bash
 cd vagrant
@@ -57,27 +104,14 @@ vagrant up
 vagrant status
 ```
 
-Connect to the Kubernetes Master:
+Open VM sessions with:
 
 ```bash
-vagrant ssh k8s-master
+./open-ssh-tabs.sh
 ```
 
-Use the handover guide for the full OS preparation, Kubernetes installation, Calico bootstrap, worker join, Argo CD, MetalLB, Traefik, and validation commands.
+For the full, reproducible procedures and verified outcomes, read [HANDOVER.md](HANDOVER.md). The Kubernetes-specific guide is [kubernetes/README.md](kubernetes/README.md), and GitLab setup and delivery progress are recorded in [gitlab/README.md](gitlab/README.md).
 
-## Documentation
+## Kubernetes implementation choice: kubeadm instead of k3d
 
-- **[HANDOVER.md](HANDOVER.md)** — complete infrastructure handover, architecture diagram, reproducible commands, current verification results, security notes, cleanup, and remaining work.
-- **[Vagrant README](vagrant/README.md)** — VM provisioning and bootstrap script details.
-
-## Implementation choice: kubeadm instead of k3d
-
-The assignment recommends `k3d`. This lab uses upstream Kubernetes installed with `kubeadm` on Ubuntu VMs. The deviation was discussed with and accepted by the evaluator. The intention is to practice node-level operations directly: container runtime configuration, Linux prerequisites, control-plane initialization, worker joining, CNI installation, and cluster networking. The current topology is one control-plane node plus one worker node; it is not the suggested one-server/two-agent `k3d` topology.
-
-## Current status
-
-**Completed:** Vagrant VM provisioning; two-node kubeadm cluster; Calico networking; successful cross-node Pod and DNS tests; Argo CD installation; MetalLB Layer 2 address pool; Traefik Ingress Controller and LoadBalancer IP allocation.
-
-**Pending:** final validation of `argocd.lab` Ingress access; GitLab Omnibus and Runner configuration; Source/GitOps repositories; CI pipeline; sample application; Argo CD automated reconciliation and required acceptance scenarios.
-
-See [HANDOVER.md](HANDOVER.md) for precise commands and verification details.
+The assignment originally recommends `k3d`. The evaluator was consulted and accepted using `kubeadm` instead. The lab therefore runs upstream Kubernetes directly on Ubuntu VMs, with one control-plane node and one worker. This exposes node preparation, container runtime setup, control-plane initialization, worker joining, CNI installation, and cluster networking. This is a documented deviation from the proposed `k3d` topology, not a claim that the topology is identical.

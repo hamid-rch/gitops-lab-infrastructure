@@ -1,10 +1,10 @@
 # HANDOVER — GitOps Lab Infrastructure
 
-> **Status:** Infrastructure foundation and Argo CD are running. The application CI/CD workflow is the next implementation phase.
-> **Last verified:** 2026-11-27
+> **Status:** Kubernetes, GitLab Omnibus, GitLab Runner, Registry, Argo CD repository access, and the staging NGINX workload are deployed and verified. Automatic CI-to-GitOps image-tag updates and the remaining acceptance demonstrations are still pending.
+> **Last verified:** 2026-11-29
 > **Repository:** `gitops-lab-infrastructure`
 
-This document records the local lab topology, Kubernetes bootstrap, networking, Argo CD installation, and commands used to validate the environment. The Source Repository, GitLab pipeline, application workload, and final GitOps deployment flow are listed as pending work rather than being presented as completed.
+This handover records the lab topology, VM provisioning, Kubernetes bootstrap, networking, GitLab CI, private Registry access, Argo CD, and the currently deployed staging workload. The exact GitLab setup steps and CI configuration are also documented in [`gitlab/README.md`](gitlab/README.md). Kubernetes-specific overview is in [`kubernetes/README.md`](kubernetes/README.md).
 
 ## 1. Scope and implementation decision
 
@@ -21,6 +21,17 @@ This deviation was discussed with the evaluator and accepted. The decision was m
 `k3d` runs lightweight `k3s` clusters in Docker containers. The chosen `kubeadm` approach runs standard Kubernetes components directly on Ubuntu VMs and exposes more of the underlying node setup. It is heavier and requires more manual operations, but provides a deeper view of Kubernetes bootstrap and networking.
 
 **Topology difference:** the current cluster has one control-plane node and one worker node. It does not implement the suggested one-server/two-agent `k3d` topology. This is a documented, accepted deviation, not an accidental claim of exact compliance with the suggested topology.
+
+## 1.1 GitLab account and source presentation decision
+
+A GitLab.com account could not be created for this exercise. The CI/CD implementation was therefore carried out on the self-managed GitLab CE Omnibus instance running inside the lab. Following a discussion with the evaluator, permission was given to place the source contents of both GitLab projects on GitHub for presentation and review.
+
+The two projects remain separate repositories on the self-managed GitLab instance:
+
+- `devops-gitops-challenge/source-app`
+- `devops-gitops-challenge/app-gitops`
+
+For the GitHub presentation repository, source snapshots are included under `gitlab/source-app/` and `gitlab/app-gitops/`. These are presentation copies inside this infrastructure repository; they are not being described as two independent GitHub repositories. Their nested `.git` metadata is intentionally excluded. The live GitLab instance and its Registry remain on the private Host-only lab network.
 
 ## 2. Lab inventory
 
@@ -45,10 +56,10 @@ The VM definitions are maintained in [`vagrant/Vagrantfile`](vagrant/Vagrantfile
 
 | VM | Hostname | Host-only IP | vCPU | RAM | Role / status |
 |---|---|---:|---:|---:|---|
-| GitLab | `gitlab` | `192.168.56.40` | 2 | 4.5 GB | VM provisioned; GitLab Omnibus setup pending in this phase |
+| GitLab | `gitlab` | `192.168.56.40` | 2 | 4.5 GB | GitLab CE Omnibus 19.6.2 and Registry running |
 | Kubernetes Master | `k8s-master` | `192.168.56.41` | 2 | 3 GB | Kubernetes control plane, Calico, Argo CD, MetalLB, Traefik |
 | Kubernetes Worker | `k8s-worker` | `192.168.56.42` | 1 | 2 GB | Kubernetes worker and Calico node |
-| GitLab Runner | `gitlab-runner` | `192.168.56.43` | 1 | 2 GB | VM provisioned; Runner registration/configuration pending in this phase |
+| GitLab Runner | `gitlab-runner` | `192.168.56.43` | 1 | 2 GB | GitLab Runner 19.6.1, Group Runner Online |
 
 Base operating system on the Kubernetes nodes:
 
@@ -59,43 +70,54 @@ Base operating system on the Kubernetes nodes:
 
 ## 3. Architecture
 
-The diagram shows the infrastructure already provisioned and the remaining application-delivery path. Dashed arrows represent logical/request flow, not a physical cable connection.
+The diagram includes the verified components and the remaining CI-to-GitOps automation. Dashed arrows represent logical/request flow. The arrow from the Source pipeline to the GitOps repository is the planned outstanding automation, not a completed pipeline step yet.
 
 ```mermaid
 flowchart TB
-    HOST[Developer workstation<br/>VirtualBox host<br/>192.168.56.1]
+    HOST[Developer workstation<br/>192.168.56.1]
 
-    subgraph VBOX[VirtualBox — Host-only network 192.168.56.0/24]
-        GITLAB[GitLab VM<br/>192.168.56.40<br/>Omnibus setup pending]
-        MASTER[Kubernetes Master<br/>192.168.56.41<br/>Ubuntu 24.04]
-        WORKER[Kubernetes Worker<br/>192.168.56.42<br/>Ubuntu 24.04]
-        RUNNER[GitLab Runner VM<br/>192.168.56.43<br/>Runner setup pending]
+    subgraph VBOX[VirtualBox Host-only network 192.168.56.0/24]
+        GITLAB[GitLab CE Omnibus<br/>192.168.56.40<br/>19.6.2-ce.0]
+        RUNNER[GitLab Runner<br/>192.168.56.43<br/>19.6.1 / Docker Executor]
+        MASTER[Kubernetes Master<br/>192.168.56.41<br/>v1.37.2]
+        WORKER[Kubernetes Worker<br/>192.168.56.42<br/>v1.37.2]
     end
 
-    subgraph K8S[Kubernetes cluster — kubeadm v1.37.2]
-        CALICO[Calico CNI v3.33.1<br/>Pod network 10.244.0.0/16]
-        ARGO[Argo CD v3.6.3<br/>Namespace: argocd<br/>Service: ClusterIP]
-        METALLB[MetalLB v0.16.2<br/>L2 address pool .60–.69]
-        TRAEFIK[Traefik Ingress Controller<br/>LoadBalancer: 192.168.56.60<br/>Ports: 80 / 443]
-        APP[Application Service / Pods<br/>Pending implementation]
-        INGRESS[Ingress resources<br/>Host-based routing]
+    subgraph GIT[GitLab projects and Registry]
+        SOURCE[(source-app)]
+        REGISTRY[(Container Registry<br/>registry.gitlab.lab:5050)]
+        GITOPS[(app-gitops)]
     end
 
-    HOST -.->|SSH / kubectl / browser| MASTER
-    HOST -.->|SSH| WORKER
-    GITLAB -.->|CI jobs| RUNNER
-    RUNNER -.->|Build and push image| REGISTRY[(GitLab Container Registry<br/>Pending configuration)]
-    RUNNER -.->|Update image tag in GitOps repo| GITOPS[(GitOps Repository<br/>Pending implementation)]
-    GITOPS -.->|Watch desired state| ARGO
+    subgraph K8S[Kubernetes cluster]
+        COREDNS[CoreDNS<br/>gitlab.lab host records]
+        CALICO[Calico CNI<br/>10.244.0.0/16]
+        ARGO[Argo CD<br/>nginx-staging: Synced / Healthy]
+        SECRET[imagePullSecret<br/>gitlab-registry-pull]
+        METALLB[MetalLB Layer 2<br/>192.168.56.60-69 / eth1]
+        TRAEFIK[Traefik Ingress<br/>192.168.56.60]
+        INGRESS[app.lab Ingress]
+        SVC[nginx-demo ClusterIP Service]
+        PODS[NGINX Deployment<br/>2 replicas / 2 nodes]
+    end
 
+    HOST -.->|SSH / browser| GITLAB
+    GITLAB -.->|Schedules CI jobs| RUNNER
+    SOURCE -.->|Push / pipeline| RUNNER
+    RUNNER -.->|Build and push SHA-tagged image| REGISTRY
+    RUNNER -.->|Planned: commit image tag| GITOPS
+    GITOPS -.->|Read-only repository credential| ARGO
+    ARGO -.->|Reconcile desired state| PODS
+    REGISTRY -.->|Authenticated image pull| SECRET
+    SECRET -.-> PODS
     MASTER -.-> CALICO
     WORKER -.-> CALICO
-    METALLB -.->|Assign and announce .60 on eth1| TRAEFIK
-    HOST -.->|argocd.lab / app.lab<br/>local hosts or DNS mapping| TRAEFIK
+    COREDNS -.->|Resolve GitLab hostnames| ARGO
+    HOST -.->|app.lab resolves to .60| METALLB
+    METALLB -.-> TRAEFIK
     TRAEFIK -.-> INGRESS
-    INGRESS -.->|argocd.lab| ARGO
-    INGRESS -.->|app.lab| APP
-    ARGO -.->|Reconcile desired state| APP
+    INGRESS -.-> SVC
+    SVC -.-> PODS
 ```
 
 ### 3.1 Request path for cluster services
@@ -654,7 +676,7 @@ Verified result in this lab:
 
 The Traefik LoadBalancer is available at `192.168.56.60`. The desired Argo CD access path is `https://argocd.lab`, with TLS terminated at Traefik and HTTP used between Traefik and the `argocd-server` ClusterIP Service.
 
-**Completion note:** the Traefik LoadBalancer and IngressClass are confirmed. The final Argo CD Ingress/hostname test must be confirmed before this subsection is treated as complete.
+**Implementation note:** the TLS Secret, Argo CD `server.insecure` setting, and Traefik Ingress resource were created. Argo CD UI access was previously confirmed through port-forward. The final browser/curl result for `https://argocd.lab` was not captured in the verification evidence available for this handover, so that exact hostname check is left as a small follow-up.
 
 Create a self-signed certificate for the lab hostname and store it as a Kubernetes TLS Secret:
 
@@ -735,91 +757,163 @@ curl -kI https://argocd.lab
 
 The certificate is self-signed, so browsers show a certificate warning unless the lab certificate is explicitly trusted. This is acceptable for a private lab, not a production certificate strategy.
 
-## 16. Current verification snapshot
+## 16. GitLab Registry access from Kubernetes and Argo CD repository access
 
-The following states have been observed in the lab:
+### 16.1 Containerd HTTP Registry configuration
 
-| Check | Result |
+Both Kubernetes nodes already had the CRI registry `config_path` set to `/etc/containerd/certs.d`. The following host configuration was added on **both** `k8s-master` and `k8s-worker` at `/etc/containerd/certs.d/registry.gitlab.lab:5050/hosts.toml`:
+
+```toml
+server = "http://registry.gitlab.lab:5050"
+
+[host."http://registry.gitlab.lab:5050"]
+  capabilities = ["pull", "resolve"]
+```
+
+Because containerd was already configured with `config_path`, the per-registry host configuration was picked up without restarting containerd.
+
+### 16.2 Registry credentials and successful Pod image pulls
+
+A Group Deploy Token with only `read_registry` scope was created in GitLab. Its username and token were used to create the Kubernetes Secret `gitlab-registry-pull` in namespace `staging`. The credential value is intentionally not recorded here.
+
+The application image was tested on both nodes using the immutable image tag:
+
+```text
+registry.gitlab.lab:5050/devops-gitops-challenge/source-app:4ce344f1caedd414997e9432cd5a5be66e4677ca
+```
+
+Temporary Pods `registry-pull-master` and `registry-pull-worker` both reached `1/1 Running`. The full commit SHA was found in `/usr/share/nginx/html/index.html` from each Pod. The test Pods were then deleted. This is the direct evidence that the private image could be pulled and run on both Kubernetes nodes.
+
+### 16.3 CoreDNS records and Argo CD Git credentials
+
+CoreDNS was updated with a `hosts` plugin entry while preserving the existing Kubernetes and forwarding blocks:
+
+```text
+hosts {
+   192.168.56.40 gitlab.lab registry.gitlab.lab
+   fallthrough
+}
+```
+
+A temporary Pod in namespace `argocd` successfully resolved:
+
+- `gitlab.lab` to `192.168.56.40`
+- `registry.gitlab.lab` to `192.168.56.40`
+- `kubernetes.default.svc.cluster.local` to `10.96.0.1`
+
+A Project Deploy Token with `read_repository` scope was created for the `app-gitops` project. It was stored as the Argo CD repository Secret `app-gitops-repo` in namespace `argocd`, labelled `argocd.argoproj.io/secret-type: repository`. In the Argo CD UI, the repository connection status was `Successful`. Token values are not stored in this repository.
+
+## 17. Current verification snapshot
+
+The following results were observed and confirmed in the lab as of 2026-11-29:
+
+| Check | Verified result |
 |---|---|
-| `k8s-master` node | `Ready` |
-| `k8s-worker` node | `Ready` |
-| Kubernetes version | `v1.37.2` on both nodes |
-| Calico node DaemonSet | One running Pod per node |
-| TigeraStatus | All reported components `Available=True`, `Degraded=False` |
-| CoreDNS | Two Pods `Running` |
-| Cross-node Pod ping | Both directions passed; `0% packet loss` |
-| Cluster DNS | `kubernetes.default.svc.cluster.local` resolved to `10.96.0.1` |
-| Argo CD | Core Pods `1/1 Running` |
-| MetalLB | Controller and both speakers `Running` |
-| MetalLB pool | `192.168.56.60–192.168.56.69` configured |
-| Traefik | Pod `Running`; LoadBalancer IP `192.168.56.60` |
-| IngressClass | `traefik` exists and is default |
-| Argo CD hostname Ingress | Apply and browser/curl verification pending confirmation |
+| Kubernetes nodes | `k8s-master` and `k8s-worker` both `Ready`, Kubernetes `v1.37.2` |
+| Calico | `v3.33.1`; one `calico-node` Pod per node; TigeraStatus components available and not degraded |
+| Cross-node Pod networking | Master-to-Worker and Worker-to-Master ping passed, both with `0% packet loss` |
+| Kubernetes DNS | `kubernetes.default.svc.cluster.local` resolved to `10.96.0.1` |
+| GitLab CE Omnibus | `gitlab/gitlab-ce:19.6.2-ce.0` running at `gitlab.lab` (`192.168.56.40`) |
+| GitLab Container Registry | Enabled at `registry.gitlab.lab:5050`; unauthenticated `/v2/` returns expected `401` challenge |
+| GitLab Runner | `19.6.1`, Group Runner, Docker Executor, Online |
+| Runner smoke test | Pipeline successfully ran `docker version`, `docker info`, and `docker run --rm hello-world` |
+| Source pipeline | `validate` and `build-and-push` jobs succeeded |
+| Image push | Full SHA tag `4ce344f1caedd414997e9432cd5a5be66e4677ca` pushed successfully |
+| Kubernetes private Registry pull | Same image successfully pulled and run by Pods pinned to Master and Worker |
+| Argo CD Git repository | Private `app-gitops` repository connection status `Successful` |
+| Argo CD Application | `nginx-staging` status `Synced` and health `Healthy`; `selfHeal` and `prune` enabled |
+| Staging Deployment | `nginx-demo` has `2/2` available replicas, one on each node |
+| Staging Service | `nginx-demo`, type `ClusterIP`, port `80` |
+| Staging Ingress | Host `app.lab`, class `traefik`, address `192.168.56.60` |
+| PDB | `nginx-demo-pdb`, `minAvailable: 1` |
+| Application ingress test | Host workstation resolved `app.lab` to `192.168.56.60`; `curl -i http://app.lab` returned `HTTP/1.1 200 OK` and `Server: nginx/1.30.8` |
 
-Useful health checks:
+The successful page response displayed:
+
+```text
+Application Version: 1.0.2
+Commit SHA: 4ce344f1caedd414997e9432cd5a5be66e4677ca
+Pipeline ID: 2
+Build Time (UTC): 2026-11-28T19:45:28Z
+```
+
+Useful health checks on the Master:
 
 ```bash
 kubectl get nodes -o wide
 kubectl get pods -A -o wide
 kubectl get tigerastatus
-kubectl get ingressclass
-kubectl get svc -A
+kubectl get applications -n argocd
+kubectl get deployment,service,ingress,pdb -n staging
+kubectl get ipaddresspool,l2advertisement -n metallb-system
+kubectl get pods,svc -n traefik -o wide
 ```
 
-## 17. Security and operational notes
+## 18. GitHub presentation and repository layout
 
-- Never commit `admin.conf`, kubeconfig files, private keys, join tokens, registry credentials, GitLab tokens, or the Argo CD admin password.
-- The initial Argo CD admin password was changed after the first login and must not be committed to Git.
-- Generate a fresh kubeadm join command when adding a node. Do not put its token in Git.
-- The `.gitignore` excludes Vagrant state, private keys, kubeconfig/admin.conf, environment files, and common secret formats. Keep it in place.
-- The Argo CD Ingress certificate described above is self-signed and intended only for the private lab.
-- MetalLB is configured for Layer 2 in a single Host-only subnet. This is not a redundant, production-grade load-balancer design.
-- The control plane is a single node; the lab is not highly available.
-- Pin Kubernetes packages and Helm chart versions when reproducing the lab. Review upgrades deliberately rather than silently following `latest`.
+The assignment requires two separate source and GitOps repositories. The live implementation has those two independent projects in the self-managed GitLab Group `devops-gitops-challenge`. A GitLab.com account could not be created for the task. After discussing this constraint with the evaluator, it was agreed that the source contents of both GitLab projects could be placed in the GitHub repository for presentation.
 
-## 18. Cleanup
+The GitHub repository therefore includes:
 
-To remove the Kubernetes applications and cluster resources before destroying the VMs, run the relevant cleanup commands from the Master. The following removes installed cluster components from the API; it does not delete the VM disks:
+- [`gitlab/source-app/`](gitlab/source-app/) — presentation copy of the GitLab `source-app` project.
+- [`gitlab/app-gitops/`](gitlab/app-gitops/) — presentation copy of the GitLab `app-gitops` project.
+- [`gitlab/README.md`](gitlab/README.md) — GitLab Omnibus, Runner, Registry, and CI implementation record.
+
+These are two separate project source trees nested under the infrastructure repository for presentation. Their original GitLab histories remain on the self-managed GitLab instance; nested `.git` metadata is deliberately omitted from this GitHub copy. The self-managed GitLab UI and Registry are on the private Host-only network and are not externally reachable by the evaluation team unless a separate approved access method is arranged.
+
+## 19. Security and operational notes
+
+- Never commit `admin.conf`, kubeconfig files, Vagrant private keys, kubeadm join tokens, Registry credentials, Deploy Tokens, Runner authentication tokens, `/srv/gitlab-runner/config/config.toml`, GitLab root passwords, or the Argo CD admin password.
+- The GitLab Registry uses HTTP on the private Host-only network. Docker on the Runner VM and containerd on both Kubernetes nodes are explicitly configured for this lab endpoint. This is not a production TLS configuration.
+- Kubernetes Registry pull credentials are stored in the `gitlab-registry-pull` Secret in namespace `staging`; the Argo CD Git read credential is stored in `app-gitops-repo` in namespace `argocd`. Neither value is committed to Git.
+- The GitLab Runner mounts the host Docker socket. This grants powerful control of the Runner VM and is acceptable only for this isolated, trusted lab.
+- The Argo CD Ingress certificate for `argocd.lab` is self-signed.
+- MetalLB is configured for Layer 2 in one Host-only subnet. The control plane is a single node; the lab is not highly available.
+- The `secret.yaml` under `gitlab/app-gitops/apps/staging` contains a dummy demonstration value only. Do not replace it with a real secret or commit real credentials.
+- `.vagrant/` contains generated VM metadata and private keys. It is excluded from the deliverable and must not be committed.
+
+## 20. Cleanup
+
+Cleanup is destructive. Run it only when intentionally removing the lab. First remove the application and Argo CD resources from the Kubernetes API:
 
 ```bash
+kubectl delete application nginx-staging -n argocd --ignore-not-found
 kubectl delete -f /opt/traefik/argocd-ingress.yaml --ignore-not-found
 helm uninstall traefik -n traefik
 helm uninstall metallb -n metallb-system
-kubectl delete namespace argocd
+kubectl delete namespace staging argocd
 ```
 
 For a full Kubernetes node reset, run on both Kubernetes nodes:
 
 ```bash
 kubeadm reset -f
-rm -rf /etc/cni/net.d
-rm -rf /var/lib/cni
+rm -rf /etc/cni/net.d /var/lib/cni
 ```
 
-Only after deciding that VM data can be discarded, destroy the Vagrant environment from the host:
+To stop GitLab and Runner containers while preserving their persistent data, use `docker compose down` from their respective directories. Do **not** add `-v` and do not delete `/srv/gitlab/config`, `/srv/gitlab/logs`, `/srv/gitlab/data`, or `/srv/gitlab-runner/config` unless you intentionally want to discard that data.
+
+Only after deciding that all VM data can be discarded, destroy the Vagrant environment from the host:
 
 ```bash
 cd vagrant
 vagrant destroy -f
 ```
 
-## 19. Remaining implementation work
+## 21. Remaining implementation work
 
-The following work is not represented as complete in this handover:
+The following items are not yet evidenced as complete and remain for the final assessment:
 
-1. Confirm the `https://argocd.lab` Ingress and browser access.
-2. Install and configure GitLab Omnibus on `192.168.56.40`.
-3. Register and configure GitLab Runner on `192.168.56.43`.
-4. Configure the GitLab Container Registry and credentials.
-5. Create the Source Repository and GitOps Repository.
-6. Implement Validate/Test, Build, and Push jobs in GitLab CI, tagging images with the immutable commit SHA.
-7. Update the image tag in the GitOps Repository from the pipeline.
-8. Create the Argo CD Application with automated sync, `selfHeal`, and `prune`.
-9. Deploy the sample workload with Deployment, Service, Ingress, probes, resource requests/limits, ConfigMap, Secret, and PDB.
-10. Demonstrate rollout, `selfHeal`, `prune`, missing-image recovery, and access through a local Ingress hostname.
+1. Extend `source-app` CI so a successful default-branch build commits the new immutable image tag into `app-gitops` using a narrowly scoped, masked CI/CD credential.
+2. Verify that the resulting GitOps commit is detected by Argo CD and causes a successful RollingUpdate without any direct Kubernetes deployment command in CI.
+3. Demonstrate `selfHeal` by manually changing a managed resource (for example, Deployment replicas) and confirming Argo CD restores the Git value.
+4. Demonstrate `prune` by removing a disposable test resource from Git and confirming Argo CD deletes it from the cluster.
+5. Demonstrate failed image recovery: use a deliberately invalid tag, observe the failed workload state, then restore a valid tag through Git and verify recovery.
+6. Capture final evidence for the `argocd.lab` HTTPS hostname if that endpoint is part of the presentation; the application endpoint `http://app.lab` is already verified.
+7. Record a 10–15 minute walkthrough and prepare final delivery links and HANDOVER evidence as required by the assignment.
 
-The CI pipeline must not deploy directly with `kubectl`, `helm upgrade`, or `argocd app sync`. Its responsibility is to build/push the image and update the GitOps Repository; Argo CD reconciles the desired state into Kubernetes.
+The CI pipeline must not run `kubectl apply`, `helm upgrade`, or `argocd app sync` to deploy the application. Its current responsibility is to validate, build, and push the image. The planned enhancement is to commit the new image tag into the GitOps Repository; Argo CD remains responsible for reconciling the desired state.
 
-## 20. AI and external resources
+## 22. AI and external resources
 
-AI assistance and official documentation are used during the lab. Generated commands and configuration are reviewed against the live Kubernetes state and validated with `kubectl`, `helm`, Pod readiness, `TigeraStatus`, and cross-node connectivity tests. Final responsibility for configuration, security, and reproducibility remains with the project owner.
+AI assistance, official documentation, and external references were used during the lab. Suggested commands and configurations were checked against the running VMs and Kubernetes resources, with successful pipeline logs, Pod readiness, `TigeraStatus`, registry pulls, Argo CD health, and the live HTTP response used as evidence. Final responsibility for configuration, security, and reproducibility remains with the project owner.

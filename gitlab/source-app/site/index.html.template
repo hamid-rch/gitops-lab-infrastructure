@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GitOps Demo Application</title>
+    <style>
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            min-height: 100vh;
+            display: grid;
+            place-items: center;
+            background: #101827;
+            color: #e5e7eb;
+            font-family: Arial, sans-serif;
+        }
+
+        main {
+            width: min(680px, 92%);
+            padding: 42px;
+            background: #1e293b;
+            border: 1px solid #334155;
+            border-radius: 18px;
+            box-shadow: 0 20px 60px #0005;
+        }
+
+        .status {
+            display: inline-block;
+            padding: 7px 12px;
+            border-radius: 20px;
+            background: #064e3b;
+            color: #6ee7b7;
+            font-size: 13px;
+        }
+
+        h1 { margin-top: 24px; font-size: 32px; }
+        p { color: #94a3b8; line-height: 1.7; }
+
+        dl { margin-top: 30px; }
+
+        .item {
+            display: flex;
+            justify-content: space-between;
+            gap: 20px;
+            padding: 16px 0;
+            border-bottom: 1px solid #334155;
+        }
+
+        dt { color: #94a3b8; }
+        dd {
+            margin: 0;
+            text-align: right;
+            overflow-wrap: anywhere;
+            font-family: monospace;
+        }
+
+        footer {
+            margin-top: 28px;
+            color: #64748b;
+            font-size: 12px;
+        }
+    </style>
+</head>
+<body>
+<main>
+    <span class="status">● Application Running</span>
+
+    <h1>GitOps Demo Application</h1>
+    <p>
+        This application is automatically built by GitLab CI
+        and continuously delivered to Kubernetes by Argo CD.
+    </p>
+
+    <dl>
+        <div class="item">
+            <dt>Application Version</dt>
+            <dd>${APP_VERSION}</dd>
+        </div>
+        <div class="item">
+            <dt>Commit SHA</dt>
+            <dd>${COMMIT_SHA}</dd>
+        </div>
+        <div class="item">
+            <dt>Pipeline ID</dt>
+            <dd>${PIPELINE_ID}</dd>
+        </div>
+        <div class="item">
+            <dt>Build Time (UTC)</dt>
+            <dd>${BUILD_TIME}</dd>
+        </div>
+    </dl>
+
+    <footer>GitLab CI / Kubernetes / Argo CD</footer>
+</main>
+</body>
+</html>

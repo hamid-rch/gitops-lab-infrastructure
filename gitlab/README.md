@@ -1,10 +1,10 @@
 # GitLab Omnibus and GitLab Runner
 
-> **Status:** GitLab Omnibus, Container Registry, Group Runner, source application Build/Push pipeline, and Kubernetes-to-Registry reachability have been deployed and verified. Kubernetes containerd authentication, GitOps automation, and Argo CD application sync remain in progress.
-> **Last reviewed:** 2026-11-28
+> **Status:** GitLab Omnibus, Container Registry, Group Runner, source Build/Push pipeline, Kubernetes private image pulls, Argo CD repository access, and the staging application are deployed and verified. Automatic CI-to-GitOps image-tag updates and the remaining acceptance demonstrations are pending.
+> **Last reviewed:** 2026-11-29
 > **GitLab edition:** Community Edition (Omnibus Docker image)
 
-This directory documents the GitLab portion of the GitOps lab: GitLab Omnibus, the integrated Container Registry, GitLab Runner, the two project repositories, and the CI-to-GitOps hand-off. It deliberately excludes Nexus; images in this phase are pulled from their upstream registries.
+This directory documents GitLab Omnibus, the integrated Container Registry, GitLab Runner, the two separate GitLab projects, and the CI-to-GitOps hand-off. The project source snapshots are included alongside this guide under `source-app/` and `app-gitops/` for GitHub presentation. GitLab setup and runtime remain on the self-managed GitLab CE instance in the private lab.
 
 ## 1. Scope and design
 
@@ -13,7 +13,7 @@ The lab uses a self-managed GitLab CE Omnibus instance in a Docker container on 
 - `source-app`: application source, Dockerfile, validation/tests, and `.gitlab-ci.yml`.
 - `app-gitops`: Kubernetes desired state and the Argo CD Application definition.
 
-The CI pipeline builds and pushes an immutable image tag, then commits the new tag to `app-gitops`. It must not deploy directly to Kubernetes. Argo CD watches `app-gitops` and reconciles the desired state.
+The current CI pipeline validates the NGINX application, builds an image, and pushes an immutable full-commit-SHA tag to GitLab Container Registry. The next CI enhancement is to commit that tag into `app-gitops`; this automatic hand-off has not yet been implemented. Argo CD already has read-only access to `app-gitops` and currently reconciles the staging manifests. CI must not deploy directly to Kubernetes.
 
 ## 2. VM inventory and local names
 
@@ -123,6 +123,42 @@ services:
         registry['enable'] = true
         registry_nginx['listen_port'] = 5050
         registry_nginx['listen_https'] = false
+
+        # Resource tuning used for this small lab VM
+        puma['worker_processes'] = 0
+        sidekiq['concurrency'] = 5
+        alertmanager['enable'] = false
+        gitlab_exporter['enable'] = false
+        gitlab_kas['enable'] = false
+        node_exporter['enable'] = false
+        postgres_exporter['enable'] = false
+        prometheus_monitoring['enable'] = false
+        prometheus['enable'] = false
+        puma['exporter_enabled'] = false
+        redis_exporter['enable'] = false
+        sidekiq['metrics_enabled'] = false
+
+        gitlab_rails['env'] = {
+          'MALLOC_CONF' => 'dirty_decay_ms:1000,muzzy_decay_ms:1000'
+        }
+
+        gitaly['configuration'] = {
+          concurrency: [
+            {
+              'rpc' => "/gitaly.SmartHTTPService/PostReceivePack",
+              'max_per_repo' => 3,
+            },
+            {
+              'rpc' => "/gitaly.SSHService/SSHUploadPack",
+              'max_per_repo' => 3,
+            },
+          ],
+        }
+
+        gitaly['env'] = {
+          'MALLOC_CONF' => 'dirty_decay_ms:1000,muzzy_decay_ms:1000',
+          'GITALY_COMMAND_SPAWN_MAX_PARALLEL' => '2'
+        }
     ports:
       - "80:80"
       - "2222:22"
@@ -241,6 +277,9 @@ services:
     volumes:
       - /srv/gitlab-runner/config:/etc/gitlab-runner
       - /var/run/docker.sock:/var/run/docker.sock
+    extra_hosts:
+      - "gitlab.lab:192.168.56.40"
+      - "registry.gitlab.lab:192.168.56.40"
 ```
 
 Validate, pull, and start:
@@ -270,12 +309,35 @@ Create a **Group Runner** for this group so the same controlled Runner can execu
 
 Copy the generated Runner authentication token (`glrt-...`) from the UI. It is a secret: do not put it in this file, shell scripts, Git, screenshots, or CI logs. Use the token immediately to register the Runner.
 
-### 7.4 Register the Runner
+### 7.4 Prepare the Docker executor template and register
 
-On the Runner VM, run the interactive registration command:
+The lab stores a reusable Docker executor template at `/srv/gitlab-runner/config/runner-template.toml`. Create it on the Runner VM:
 
 ```bash
-docker exec -it gitlab-runner gitlab-runner register
+cat > /srv/gitlab-runner/config/runner-template.toml <<'EOF'
+[[runners]]
+  [runners.docker]
+    image = "docker:29-cli"
+    privileged = false
+    pull_policy = "if-not-present"
+    allowed_pull_policies = ["if-not-present"]
+    volumes = [
+      "/cache",
+      "/var/run/docker.sock:/var/run/docker.sock"
+    ]
+    extra_hosts = [
+      "gitlab.lab:192.168.56.40",
+      "registry.gitlab.lab:192.168.56.40"
+    ]
+EOF
+```
+
+Register interactively using the Group Runner authentication token generated by GitLab:
+
+```bash
+docker compose exec gitlab-runner \
+  gitlab-runner register \
+  --template-config /etc/gitlab-runner/runner-template.toml
 ```
 
 Use these values when prompted:
@@ -283,37 +345,29 @@ Use these values when prompted:
 | Prompt | Value |
 |---|---|
 | GitLab instance URL | `http://gitlab.lab` |
-| Authentication token | The one-time displayed Group Runner token (`glrt-...`) |
-| Runner description | `gitlab-runner-docker` |
-| Tags | `docker` |
+| Authentication token | The Group Runner token generated by the GitLab UI (`glrt-...`) |
+| Runner name (local config name) | `docker` |
 | Executor | `docker` |
-| Default Docker image | `docker:cli` |
+| Default Docker image | `docker:29-cli` |
 
-The generated registration is stored in `/srv/gitlab-runner/config/config.toml` on the Runner VM. Do not commit that file; it contains the Runner authentication token.
+Runner tags and the untagged-job policy are configured when creating the Group Runner in the GitLab UI. The generated `/srv/gitlab-runner/config/config.toml` contains the authentication token; never commit or publish this file.
 
-### 7.5 Configure the Docker executor
+### 7.5 Verify the Docker executor configuration
 
-After registration, edit `/srv/gitlab-runner/config/config.toml`. Keep the token generated by the registration command unchanged, and ensure the Docker executor section contains the socket mount and a cache volume:
+The generated `/srv/gitlab-runner/config/config.toml` should preserve the token written by registration and the Docker executor settings supplied by the template. In particular, verify that the config includes the `docker:29-cli` image, `privileged = false`, a `/cache` volume, the Docker socket bind, the `if-not-present` pull policy, and the two `extra_hosts` entries.
 
-```toml
-[runners.docker]
-  image = "docker:cli"
-  privileged = false
-  volumes = ["/cache", "/var/run/docker.sock:/var/run/docker.sock"]
-  pull_policy = ["if-not-present"]
-```
+The socket bind lets CI job containers use the Runner VM's Docker daemon for image build and push. Access to `/var/run/docker.sock` grants powerful control over the Runner VM. This is acceptable only for this isolated, trusted lab; do not use this configuration for untrusted projects or as a general multi-tenant production Runner.
 
-The socket bind allows CI job containers to use the Runner VM's Docker daemon for image build and push. Access to `/var/run/docker.sock` is effectively privileged access to the Runner VM. This is acceptable only for this isolated, trusted lab; do not use this configuration for untrusted projects or as a general multi-tenant production Runner. Docker-in-Docker is an alternative, but it requires a separate privileged-runner security decision.
-
-Restart and validate:
+Validate:
 
 ```bash
-docker restart gitlab-runner
-docker logs --tail=100 gitlab-runner
+docker compose ps
+docker exec gitlab-runner gitlab-runner --version
 docker exec gitlab-runner gitlab-runner verify
+docker inspect gitlab-runner --format '{{range .Mounts}}{{println .Source "->" .Destination}}{{end}}'
 ```
 
-In the GitLab Group's **Build → Runners** page, confirm the Runner is online and available to both projects.
+In the GitLab Group's **Build → Runners** page, confirm that the Runner is Online and available to both projects.
 
 ## 8. End-to-end connectivity checks
 
@@ -347,7 +401,9 @@ Open the GitLab UI at <http://gitlab.lab>.
 
 ## 9. Repository design
 
-Create this Group and the two independent repositories:
+The Group and its two independent repositories have been created in the live GitLab instance. The GitHub presentation copies are under `gitlab/source-app/` and `gitlab/app-gitops/` in the parent repository.
+
+The live GitLab Group contains:
 
 ```text
 devops-gitops-challenge/
@@ -361,16 +417,17 @@ devops-gitops-challenge/
     │   └── application.yaml
     ├── apps/
     │   └── staging/
+    │       ├── namespace.yaml
     │       ├── deployment.yaml
     │       ├── service.yaml
     │       ├── ingress.yaml
     │       ├── configmap.yaml
-    │       ├── secret.yaml (or an encrypted/externally managed equivalent)
+    │       ├── secret.yaml (dummy value only)
     │       └── pdb.yaml
     └── README.md
 ```
 
-The Source Repository contains the application and its CI pipeline. The GitOps Repository contains only the desired Kubernetes state. They are separate Git histories but connected by the pipeline's controlled Git write to `app-gitops`.
+The Source Repository contains the application and its CI pipeline. The GitOps Repository contains only the desired Kubernetes state. They are separate Git histories. The controlled CI write from `source-app` to update the image tag in `app-gitops` is the remaining pipeline integration step.
 
 ## 10. CI/CD flow and boundaries
 
@@ -391,13 +448,14 @@ flowchart LR
     INGRESS -.-> USER[Local app hostname]
 ```
 
-The pipeline may build, test, authenticate to the Registry, push an image, and commit a new image tag to the GitOps Repository. It must not run `kubectl apply`, `helm upgrade`, or `argocd app sync` to deploy the application. Argo CD is the reconciler responsible for applying the GitOps Repository's desired state.
+The pipeline currently validates the source, authenticates to the Registry, builds an image, and pushes a full-commit-SHA tag. The next planned job will commit the new image tag to the GitOps Repository. This update job is not yet implemented. The pipeline must not run `kubectl apply`, `helm upgrade`, or `argocd app sync` to deploy the application. Argo CD is the reconciler responsible for applying the GitOps Repository's desired state.
 
 ## 11. Important network integration notes
 
 - VM `/etc/hosts` entries do not automatically become DNS entries inside Kubernetes Pods.
-- Before Argo CD accesses the private GitLab repository by hostname, make sure `gitlab.lab` resolves from the `argocd-repo-server` Pod. This can be provided by cluster DNS (for example, a controlled CoreDNS hosts entry) or another DNS service reachable by Pods. Do not assume a VM's `/etc/hosts` is inherited by Pods.
-- Before a Kubernetes node pulls images from `registry.gitlab.lab:5050`, configure that node's `containerd` registry host settings for the HTTP endpoint and add Kubernetes `imagePullSecrets` for private projects as needed.
+- CoreDNS was updated with a `hosts` entry mapping `gitlab.lab` and `registry.gitlab.lab` to `192.168.56.40`. Resolution from a temporary Pod in `argocd` was verified. VM `/etc/hosts` entries do not automatically become DNS entries inside Kubernetes Pods.
+- Both Kubernetes nodes use `/etc/containerd/certs.d/registry.gitlab.lab:5050/hosts.toml` for the HTTP Registry endpoint. The `gitlab-registry-pull` Secret in `staging` supplies read-only Registry credentials to the workload.
+- Argo CD reads the private `app-gitops` repository using the `app-gitops-repo` repository Secret in namespace `argocd`. Its connection status was verified as `Successful`.
 - Do not expose the private Registry or GitLab instance to the public Internet just to make the lab work. The current scope uses the Host-only lab network.
 
 ## 12. Secret handling
@@ -446,38 +504,41 @@ Do not use `docker compose down -v` for GitLab or Runner. Do not delete persiste
 
 ## 14. Completion checklist
 
-Mark an item complete only after collecting its command output or UI evidence:
+- [x] GitLab CE Omnibus `19.6.2-ce.0` is running on `192.168.56.40`.
+- [x] GitLab UI is reachable at `http://gitlab.lab`; root password was changed after first login.
+- [x] Registry is enabled at `registry.gitlab.lab:5050`; unauthenticated `/v2/` returns the expected `401` challenge.
+- [x] GitLab Runner `19.6.1` is registered as a Group Runner and shown Online.
+- [x] Docker Executor smoke-test pipeline passed, including `docker run --rm hello-world`.
+- [x] Group `devops-gitops-challenge` and the separate `source-app` / `app-gitops` projects exist.
+- [x] Source validation and NGINX image Build/Push succeeded with a full commit-SHA tag.
+- [x] Both Kubernetes nodes have the HTTP Registry host configuration and can pull the private image using `gitlab-registry-pull`.
+- [x] CoreDNS resolves GitLab hostnames from Pods.
+- [x] Argo CD can read the private GitOps project; repository connection status is `Successful`.
+- [x] Argo CD Application `nginx-staging` is `Synced` and `Healthy`, with automated sync, `selfHeal`, and `prune` enabled.
+- [x] Staging Deployment has two available replicas on the two Kubernetes nodes.
+- [x] `http://app.lab` returns `HTTP 200 OK` and serves the expected NGINX build metadata.
+- [ ] Source pipeline commits the new image tag to `app-gitops`.
+- [ ] End-to-end automatic image update and Argo CD rollout are demonstrated.
+- [ ] `selfHeal`, `prune`, and invalid-image recovery acceptance scenarios are demonstrated.
 
-- [x] GitLab CE Omnibus `19.6.2-ce.0` is running on the GitLab VM.
-- [x] GitLab UI is reachable at `http://gitlab.lab` and root login/password change completed.
-- [x] Registry is enabled; `registry.gitlab.lab:5050/v2/` returns the expected HTTP `401 Unauthorized` authentication challenge.
-- [x] Runner `19.6.1` is registered as a Group Runner and shown online.
-- [x] Runner Docker executor passed a minimal CI job, including `docker version`, `docker info`, and `docker run --rm hello-world`.
-- [x] Group `devops-gitops-challenge` exists.
-- [x] `source-app` and `app-gitops` exist as separate repositories and were cloned successfully over SSH.
-- [x] CI validates the NGINX application, builds an image, authenticates to the Registry, and pushes an image tagged with the full commit SHA.
-- [ ] CI updates the GitOps Repository without deploying directly to Kubernetes.
-- [ ] Argo CD can resolve and clone the GitOps Repository.
-- [ ] Argo CD syncs the staging workload and the required acceptance scenarios pass.
+## 15. Assignment-specific delivery and GitHub presentation
 
-## 15. Assignment-specific delivery note
+A GitLab.com account could not be created for this exercise. The actual CI/CD work was performed on the self-managed GitLab CE Omnibus instance described in this guide. Following a discussion with the evaluator, it was agreed that the source contents of both GitLab projects could be placed in GitHub for presentation and review.
 
-The assignment asks for two separate repositories and a handover document. This lab implements the same logical separation using the self-managed GitLab Omnibus instance, because a GitLab.com account is unavailable. The GitLab instance is on a private Host-only network, so external evaluators cannot reach it unless a secure, temporary access method is separately arranged. Record this limitation honestly in the final handover; do not publish credentials or expose the service without an approved access plan.
+The live projects remain separate in the self-managed GitLab Group `devops-gitops-challenge`. Their source snapshots are included in this GitHub repository at:
 
+- `gitlab/source-app/`
+- `gitlab/app-gitops/`
 
-## 16. Verified implementation record — 2026-11-28
+The nested Git metadata is omitted from the presentation copies; the original Git histories remain in the private GitLab instance. The GitLab UI and Registry are on the private Host-only network. This GitHub presentation copy provides the source files for review but does not provide external access to the running GitLab instance or its Registry.
 
-This section records work that has been executed and confirmed in the lab. The checkboxes above reflect this evidence. No credentials or token values are recorded here.
+## 16. Verified implementation record — 2026-11-29
 
-### 16.1 GitLab Omnibus is running
+This section records completed work based on successful command output, Pipeline logs, GitLab UI status, Argo CD UI/status, and the HTTP response from the staging application. No token or password values are recorded.
 
-The GitLab VM is `192.168.56.40` (`gitlab.lab`). The running image is pinned to:
+### 16.1 GitLab Omnibus and Registry
 
-```text
-gitlab/gitlab-ce:19.6.2-ce.0
-```
-
-The deployment uses Docker Compose at `/opt/gitlab/compose.yml` and persistent host directories:
+The GitLab VM is `192.168.56.40` (`gitlab.lab`). The running image is `gitlab/gitlab-ce:19.6.2-ce.0`. The Compose deployment at `/opt/gitlab/compose.yml` persists configuration, logs, and application data on the VM:
 
 | Host path | Container path | Purpose |
 |---|---|---|
@@ -485,169 +546,108 @@ The deployment uses Docker Compose at `/opt/gitlab/compose.yml` and persistent h
 | `/srv/gitlab/logs` | `/var/log/gitlab` | GitLab logs |
 | `/srv/gitlab/data` | `/var/opt/gitlab` | Repositories, database, and application data |
 
-The configured endpoints are:
+Endpoints:
 
 - Web UI: `http://gitlab.lab`
 - SSH clone: `ssh://git@gitlab.lab:2222/<group>/<project>.git`
 - Registry: `http://registry.gitlab.lab:5050`
 
-The Container Registry is enabled. A request to `http://registry.gitlab.lab:5050/v2/` returns `401 Unauthorized` with a Bearer authentication challenge. This is the expected unauthenticated response for a private Registry and confirms endpoint reachability.
+The Registry is enabled. An unauthenticated request to `/v2/` returns `401 Unauthorized` with the expected Bearer challenge.
 
-Useful checks on the GitLab VM:
+### 16.2 GitLab Runner
 
-```bash
-docker ps --filter name=gitlab
-docker exec gitlab gitlab-ctl status
-docker exec gitlab gitlab-rails runner 'puts Gitlab.config.registry.enabled'
-curl -i http://registry.gitlab.lab:5050/v2/
-```
+The Runner VM is `192.168.56.43` (`gitlab-runner.lab`). It runs `gitlab/gitlab-runner:alpine-v19.6.1`. Docker Engine on the Runner VM is `29.10.1`. The Runner is a Group Runner in `devops-gitops-challenge`, uses the Docker executor, and is Online.
 
-### 16.2 GitLab Runner is registered and online
+Persistent configuration is mounted from `/srv/gitlab-runner/config` to `/etc/gitlab-runner`. The Runner container also mounts `/var/run/docker.sock`. The generated `config.toml` remains on the VM and contains an authentication token; it must not be copied into this repository. The executor uses `docker:29-cli`, `privileged = false`, and `pull_policy = if-not-present`.
 
-The Runner VM is `192.168.56.43` (`gitlab-runner.lab`). The running image is:
+### 16.3 Runner smoke-test Pipeline
 
-```text
-gitlab/gitlab-runner:alpine-v19.6.1
-```
+The first test Pipeline succeeded with a Docker CLI job that executed `docker version`, `docker info`, and `docker run --rm hello-world`. The Job log ended with `Job succeeded` and `Hello from Docker!`. This confirmed GitLab scheduling, Runner execution, and the Docker socket path to the Runner VM's daemon.
 
-Docker Engine on the Runner VM is `29.10.1`. The Runner is registered as a Group Runner in `devops-gitops-challenge`, uses the `docker` executor, and is shown as Online in the GitLab UI.
+### 16.4 GitLab project repositories
 
-Its Compose file is `/opt/gitlab-runner/compose.yml`. Persistent Runner configuration is mounted from:
+The following separate projects exist in the GitLab Group `devops-gitops-challenge`:
 
-```text
-/srv/gitlab-runner/config -> /etc/gitlab-runner
-/var/run/docker.sock -> /var/run/docker.sock
-```
+- `source-app` — application source, Dockerfile, HTML template, and `.gitlab-ci.yml`.
+- `app-gitops` — Kubernetes manifests and Argo CD Application manifest.
 
-The generated `/srv/gitlab-runner/config/config.toml` exists on the host and has restrictive permissions. It contains the Runner authentication token and must not be committed or copied into this repository. The Docker executor uses `docker:29-cli`, `privileged = false`, and the host Docker socket. This is a trusted, single-purpose lab Runner; access to the socket grants powerful control over the Runner VM.
+Both were cloned over SSH from the workstation using port `2222`. Their source snapshots are included under `gitlab/source-app/` and `gitlab/app-gitops/` in the GitHub presentation repository.
 
-Verify it with:
+### 16.5 NGINX application Build and Registry Push
 
-```bash
-docker compose -f /opt/gitlab-runner/compose.yml ps
-docker exec gitlab-runner gitlab-runner --version
-docker exec gitlab-runner gitlab-runner verify
-docker inspect gitlab-runner --format '{{range .Mounts}}{{println .Source "->" .Destination}}{{end}}'
-```
+The application uses official NGINX image `nginx:1.30.8`. GitLab CI displays `APP_VERSION`, `COMMIT_SHA`, `PIPELINE_ID`, and `BUILD_TIME` in the HTML page. The `validate` job checks required files and placeholders. The `build-and-push` job authenticates using predefined GitLab Registry variables, builds the image, checks NGINX configuration and the rendered Commit SHA, pushes the full SHA tag, and logs out.
 
-### 16.3 Runner smoke-test pipeline passed
-
-A first pipeline was run from `source-app` to verify the runner/executor path. The job used `docker:29-cli` and ran:
-
-```bash
-docker version
-docker info
-docker run --rm hello-world
-```
-
-The job finished with `Job succeeded` and printed `Hello from Docker!`. This confirms that GitLab scheduled the job, the Runner created its Docker-executor job container, and the job could communicate with the Runner VM's Docker Engine through the socket mount.
-
-### 16.4 Source and GitOps repositories created
-
-Both repositories exist as separate projects inside the GitLab Group `devops-gitops-challenge`:
-
-- `source-app`
-- `app-gitops`
-
-They were cloned successfully from the workstation:
-
-```bash
-git clone ssh://git@gitlab.lab:2222/devops-gitops-challenge/source-app.git
-git clone ssh://git@gitlab.lab:2222/devops-gitops-challenge/app-gitops.git
-```
-
-SSH authentication was verified with `ssh -T git@gitlab.lab`, which returned the GitLab welcome message for the root account. Do not use the root account for CI-to-GitOps automation; create a narrowly scoped credential for that later integration.
-
-### 16.5 NGINX application image build and Registry push passed
-
-The `source-app` repository contains a small static web application served by the official NGINX image `nginx:1.30.8`. The page template receives four build-time values:
-
-- `APP_VERSION`
-- `COMMIT_SHA`
-- `PIPELINE_ID`
-- `BUILD_TIME`
-
-The Dockerfile uses `ARG` values and `envsubst` to render these values into `/usr/share/nginx/html/index.html`. The page therefore identifies the exact build that is running.
-
-The source repository contains:
-
-```text
-source-app/
-├── .gitlab-ci.yml
-├── .dockerignore
-├── Dockerfile
-├── README.md
-└── site/
-    └── index.html.template
-```
-
-The current pipeline stages are `validate` and `build`. The validation job checks the Dockerfile and required template placeholders. The build job logs in using GitLab predefined Registry variables, builds the image, checks the rendered page and NGINX configuration, pushes the immutable full-commit-SHA tag, and logs out. The build/push job runs on the default branch (`main`).
-
-A successful pipeline was confirmed for commit:
+Successful Pipeline commit:
 
 ```text
 4ce344f1caedd414997e9432cd5a5be66e4677ca
 ```
 
-The pushed image is:
+Pushed image:
 
 ```text
 registry.gitlab.lab:5050/devops-gitops-challenge/source-app:4ce344f1caedd414997e9432cd5a5be66e4677ca
 ```
 
-Registry manifest digest reported by the successful push:
+Registry manifest-list digest reported by the push:
 
 ```text
 sha256:6c67cf1b90c20001366e2a5aa1c4927368c072266d6c37c5219fc4eabc96753d
 ```
 
-The pipeline completed with `Job succeeded`. This confirms Registry authentication and image push from the Runner VM. It does not yet prove that Kubernetes can pull the private image; that is a separate containerd and Kubernetes credential configuration step.
+The `validate` and `build-and-push` jobs both completed successfully. The build uses `--pull=false` because the NGINX base image was already present on the Runner VM.
 
-### 16.6 Kubernetes nodes can reach the GitLab Registry endpoint
+### 16.6 Kubernetes private Registry access
 
-On both Kubernetes nodes (`k8s-master` and `k8s-worker`), the following checks were run:
-
-```bash
-getent hosts registry.gitlab.lab
-curl -sSI http://registry.gitlab.lab:5050/v2/ | head
-```
-
-Both nodes resolved the Registry hostname to `192.168.56.40` and received:
-
-```text
-HTTP/1.1 401 Unauthorized
-Docker-Distribution-Api-Version: registry/2.0
-Www-Authenticate: Bearer realm="http://gitlab.lab/jwt/auth",service="container_registry"
-```
-
-This proves DNS resolution and HTTP connectivity from both Kubernetes nodes. The `401` is expected without Registry credentials. The authentication challenge also shows that the Registry token service is `http://gitlab.lab/jwt/auth`; the node operating systems must be able to resolve `gitlab.lab` as well as `registry.gitlab.lab`.
-
-Both nodes use containerd `2.4.2`. Their active CRI registry configuration already points to:
+Both Kubernetes nodes resolve `registry.gitlab.lab` to `192.168.56.40` and receive `401 Unauthorized` from the unauthenticated Registry endpoint. Both nodes have the following per-registry config at `/etc/containerd/certs.d/registry.gitlab.lab:5050/hosts.toml`:
 
 ```toml
-[plugins.'io.containerd.cri.v1.images'.registry]
-  config_path = "/etc/containerd/certs.d"
+server = "http://registry.gitlab.lab:5050"
+
+[host."http://registry.gitlab.lab:5050"]
+  capabilities = ["pull", "resolve"]
 ```
 
-The `config_path` is present on both nodes. The per-registry `hosts.toml` for `registry.gitlab.lab:5050` and Kubernetes Registry credentials have **not** yet been created. Do not mark private image pulls as complete until an actual Pod has successfully pulled the SHA-tagged image.
+The CRI registry `config_path` is `/etc/containerd/certs.d` on both nodes. A Group Deploy Token with `read_registry` scope was used to create Kubernetes Secret `gitlab-registry-pull` in namespace `staging`. The token itself is not stored in Git.
 
-### 16.7 Current implementation boundary
+Temporary Pods pinned to `k8s-master` and `k8s-worker` both reached `1/1 Running` and showed the full Commit SHA inside the rendered HTML. They were removed after the test.
 
-Completed and verified at this point:
+### 16.7 CoreDNS and Argo CD Git repository access
 
-- GitLab CE Omnibus and its Registry are running.
-- A Group Runner is online and has passed a Docker smoke test.
-- Both project repositories exist.
-- The source application has passed validation, built successfully, and pushed an immutable SHA-tagged image.
-- Both Kubernetes nodes can resolve and reach the Registry endpoint.
+CoreDNS has this `hosts` plugin entry:
 
-Still pending:
+```text
+hosts {
+   192.168.56.40 gitlab.lab registry.gitlab.lab
+   fallthrough
+}
+```
 
-1. Configure containerd HTTP host settings for `registry.gitlab.lab:5050` on both Kubernetes nodes.
-2. Create a Group Deploy Token with `read_registry` scope and store it in a Kubernetes `imagePullSecret` in the `staging` namespace.
-3. Verify that a Pod scheduled on each node can pull the private image.
-4. Build the Kubernetes workload manifests in `app-gitops`.
-5. Configure Argo CD to clone the private GitOps repository and create its Application.
-6. Extend the pipeline so it commits the new image tag to `app-gitops`, without directly deploying to Kubernetes.
-7. Verify Ingress access, automated sync, self-heal, prune, and image-recovery scenarios.
+A test Pod in the `argocd` namespace resolved both GitLab names to `192.168.56.40`, while `kubernetes.default.svc.cluster.local` continued to resolve to `10.96.0.1`.
 
+A Project Deploy Token with `read_repository` scope was stored in Kubernetes Secret `app-gitops-repo` in namespace `argocd`, with the Argo CD repository Secret label. The Argo CD UI showed the `app-gitops` repository connection as `Successful`. Credentials are deliberately omitted from this guide.
+
+### 16.8 Argo CD staging Application and Ingress
+
+The Argo CD Application is named `nginx-staging`, points to `app-gitops` branch `main` and path `apps/staging`, and uses the in-cluster Kubernetes API as destination. The live Application has automated sync, `selfHeal: true`, and `prune: true`. Its observed status is `Synced` and health is `Healthy`.
+
+The staging namespace contains:
+
+- Deployment `nginx-demo`, `2/2` available replicas; one observed Pod on each node.
+- Service `nginx-demo`, type `ClusterIP`, port `80`.
+- Ingress `nginx-demo`, class `traefik`, host `app.lab`, address `192.168.56.60`.
+- PDB `nginx-demo-pdb`, `minAvailable: 1`.
+- ConfigMap `nginx-demo-config` and demonstration Secret `nginx-demo-secret`.
+
+The workstation maps `app.lab` to `192.168.56.60`. `curl -i http://app.lab` returned `HTTP/1.1 200 OK` and `Server: nginx/1.30.8`. The returned page contained:
+
+```text
+Application Version: 1.0.2
+Commit SHA: 4ce344f1caedd414997e9432cd5a5be66e4677ca
+Pipeline ID: 2
+Build Time (UTC): 2026-11-28T19:45:28Z
+```
+
+### 16.9 Remaining work
+
+The current Source pipeline does not yet commit a new image tag to `app-gitops`. Therefore, a source change does not yet complete the automatic CI-to-GitOps-to-Argo rollout. The remaining work is to add a narrowly scoped masked CI/CD credential and a GitLab CI job that updates `gitlab/app-gitops/apps/staging/deployment.yaml` in the separate GitLab `app-gitops` project, then validate the Argo CD rollout. The `selfHeal`, `prune`, and invalid-image recovery acceptance scenarios also remain to be demonstrated.

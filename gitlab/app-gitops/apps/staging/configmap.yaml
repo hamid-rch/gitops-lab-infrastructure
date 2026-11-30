@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nginx-demo-config
+  namespace: staging
+data:
+  APP_NAME: "GitOps Demo Application"
+  APP_ENVIRONMENT: "staging"
+  APP_DESCRIPTION: "Managed by Argo CD"

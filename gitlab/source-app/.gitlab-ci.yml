@@ -1,0 +1,60 @@
+stages:
+  - validate
+  - build
+
+default:
+  image: docker:29-cli
+  tags:
+    - docker
+
+variables:
+  DOCKER_HOST: unix:///var/run/docker.sock
+  DOCKER_TLS_CERTDIR: ""
+
+validate:
+  stage: validate
+
+  script:
+    - test -f Dockerfile
+    - test -f site/index.html.template
+    - grep -Fq 'FROM nginx:1.30.8' Dockerfile
+    - grep -Fq '${APP_VERSION}' site/index.html.template
+    - grep -Fq '${COMMIT_SHA}' site/index.html.template
+    - grep -Fq '${PIPELINE_ID}' site/index.html.template
+    - grep -Fq '${BUILD_TIME}' site/index.html.template
+    - echo "Application validation passed"
+
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH'
+
+build-and-push:
+  stage: build
+
+  needs:
+    - validate
+
+  script:
+    - echo "Logging in to GitLab Container Registry"
+    - printf '%s' "$CI_REGISTRY_PASSWORD" |
+      docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
+
+    - export BUILD_TIME="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+    - export APP_VERSION="1.0.${CI_PIPELINE_IID}"
+
+    - docker build --pull=false
+      --build-arg APP_VERSION="$APP_VERSION"
+      --build-arg COMMIT_SHA="$CI_COMMIT_SHA"
+      --build-arg PIPELINE_ID="$CI_PIPELINE_ID"
+      --build-arg BUILD_TIME="$BUILD_TIME"
+      --tag "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA"
+      .
+
+    - docker run --rm --entrypoint sh "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA"
+      -c "nginx -t && grep -q '$CI_COMMIT_SHA' /usr/share/nginx/html/index.html"
+
+    - docker push "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA"
+    - docker logout "$CI_REGISTRY"
+
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
