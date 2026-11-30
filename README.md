@@ -77,6 +77,10 @@ Local hostnames include `gitlab.lab`, `registry.gitlab.lab`, `gitlab-runner.lab`
 
 The `gitlab/source-app` and `gitlab/app-gitops` directories are presentation copies of the two separate projects hosted in the lab's self-managed GitLab instance. Their nested `.git` directories and commit databases are intentionally omitted; the project source files are included for review. The live projects remain separate repositories in GitLab.
 
+**Presentation snapshot note:** the `gitlab/app-gitops/apps/staging/deployment.yaml` file in this exported tree still references the earlier image SHA `4ce344f1caedd414997e9432cd5a5be66e4677ca`. The live GitLab `app-gitops/main` repository was subsequently updated by Pipeline `3`, commit `66a84d0`, to image SHA `5857e68489d6931810ce03170db3480d67b0eda1`. The nested GitHub copy is therefore a review snapshot, not an exact mirror of the final live GitLab revision. See [`gitlab/app-gitops/README.md`](gitlab/app-gitops/README.md) for the distinction.
+
+For a distributable source archive, omit the root `.git/` repository metadata and the Vagrant-generated `vagrant/.vagrant/` directory. The latter contains local VM state and SSH private-key files; it is not part of the source deliverable.
+
 ## Current verified status
 
 - Four VMs are provisioned by Vagrant.

@@ -30,11 +30,17 @@ Open `http://localhost:8080`.
 
 ## CI behavior
 
-The `.gitlab-ci.yml` pipeline has three stages:
+The `.gitlab-ci.yml` pipeline has three stages: `validate`, `build`, and `update-gitops`. The jobs are:
 
 1. `validate` checks the Dockerfile, HTML template, and required metadata placeholders.
-2. `build-and-push` authenticates with GitLab's predefined Registry variables, builds the NGINX image, validates the rendered page and NGINX configuration, and pushes an immutable image tag using the full `CI_COMMIT_SHA`.
+2. `build-and-push` runs in the `build` stage. It authenticates with GitLab's predefined Registry variables, builds the NGINX image, validates the rendered page and NGINX configuration, and pushes an immutable image tag using the full `CI_COMMIT_SHA` (not `latest`).
 3. `update-gitops` uses the protected, masked, hidden `GITOPS_REPO_USERNAME` and `GITOPS_REPO_TOKEN` variables to clone the separate `app-gitops` project, update `apps/staging/deployment.yaml` to the new image SHA, and push a Git commit to its `main` branch.
+
+### Job rules
+
+- `validate` runs for Merge Request pipelines and branch pipelines.
+- `build-and-push` runs only when the pipeline is for the default branch (`main`).
+- `update-gitops` also runs only on the default branch and exits unless `CI_COMMIT_REF_PROTECTED` is `true`; the GitOps write credentials are configured as protected CI/CD variables.
 
 The pipeline does not run `kubectl`, `helm upgrade`, or `argocd app sync`. Argo CD watches the GitOps Repository and is responsible for deployment reconciliation.
 

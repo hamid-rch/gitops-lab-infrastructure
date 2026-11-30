@@ -30,6 +30,8 @@ This is the desired-state repository for the staging NGINX workload. In the live
 
 The Deployment references the private GitLab Registry image and the pre-created `gitlab-registry-pull` Secret in namespace `staging`. Registry credentials are not stored here.
 
+> **Presentation snapshot caveat:** the `deployment.yaml` included in this GitHub presentation copy still points to the earlier image SHA `4ce344f1caedd414997e9432cd5a5be66e4677ca`. In the live self-managed GitLab repository, Pipeline `3` updated the image to `5857e68489d6931810ce03170db3480d67b0eda1` and pushed commit `66a84d0`. This nested folder is not an exact copy of the final live GitLab `main` revision. The manifest itself is intentionally left unchanged in this documentation-only review.
+
 ## Argo CD
 
 `argocd/application.yaml` defines Application `nginx-staging`, which watches branch `main` and path `apps/staging`. Automated sync, `selfHeal`, and `prune` are enabled in the live Application. The repository read credential is stored in the cluster as Secret `app-gitops-repo` in namespace `argocd`, not committed to this repository.

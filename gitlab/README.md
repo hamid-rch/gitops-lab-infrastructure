@@ -13,7 +13,9 @@ The lab uses a self-managed GitLab CE Omnibus instance in a Docker container on 
 - `source-app`: application source, Dockerfile, validation/tests, and `.gitlab-ci.yml`.
 - `app-gitops`: Kubernetes desired state and the Argo CD Application definition.
 
-The Source pipeline has three stages: `validate`, `build-and-push`, and `update-gitops`. It validates the NGINX application, builds and pushes an image tagged with the full source commit SHA, then uses a narrowly scoped Project Access Token to commit the new image reference to `app-gitops`. Argo CD detects that Git change and reconciles the staging manifests. The pipeline does not deploy directly to Kubernetes.
+The Source pipeline has three stages named `validate`, `build`, and `update-gitops`, with corresponding jobs `validate`, `build-and-push`, and `update-gitops`. It validates the NGINX application, builds and pushes an image tagged with the full source commit SHA, then uses a narrowly scoped Project Access Token to commit the new image reference to `app-gitops`. Argo CD detects that Git change and reconciles the staging manifests. The pipeline does not deploy directly to Kubernetes.
+
+The job rules separate validation from delivery: `validate` runs for Merge Request pipelines and branch pipelines; `build-and-push` and `update-gitops` run only on the default branch (`main`). The `update-gitops` script also checks that the ref is protected before it uses the protected GitOps credentials.
 
 ## 2. VM inventory and local names
 
