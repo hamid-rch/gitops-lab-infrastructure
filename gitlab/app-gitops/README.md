@@ -36,10 +36,20 @@ The Deployment references the private GitLab Registry image and the pre-created 
 
 ## Delivery flow
 
-The intended complete flow is: source push → GitLab validate/build → image push with immutable commit-SHA tag → CI commit updating this repository's image tag → Argo CD reconciliation → Kubernetes RollingUpdate.
+The verified delivery flow is: source push → GitLab `validate` → `build-and-push` with an immutable full-commit-SHA image tag → `update-gitops` commit to this repository → Argo CD automated reconciliation → Kubernetes RollingUpdate.
 
-The current source pipeline already validates, builds, and pushes the image. The automated image-tag update commit from CI into this repository is still pending. CI must not run `kubectl`, `helm upgrade`, or `argocd app sync` to deploy the application.
+Pipeline `3` updated this repository with commit `66a84d0` (`chore(gitops): update image to 5857e684`). The resulting image reference in `apps/staging/deployment.yaml` uses source commit `5857e68489d6931810ce03170db3480d67b0eda1`. CI only updates Git; it does not run `kubectl`, `helm upgrade`, or `argocd app sync` to deploy the application.
+
+## Verified Argo CD state
+
+Application `nginx-staging` watches branch `main` and path `apps/staging`. Its automated sync policy enables `selfHeal` and `prune`. The final observed state after image update and recovery testing was `Synced` / `Healthy`, with Deployment `nginx-demo` at two ready replicas.
+
+## Acceptance scenarios
+
+- **Self-heal:** the Deployment was manually scaled from two replicas to three; Argo CD restored the Git-desired count of two. The operator confirmed success; the terminal transcript was cleared during the session.
+- **Prune:** temporary ConfigMap `prune-test` was added to Git and appeared in `staging`; after its manifest was deleted and pushed, the ConfigMap was removed by Argo CD. A subsequent lookup returned `NotFound`, and the Application remained `Synced` / `Healthy`.
+- **Invalid-image recovery:** a deliberately invalid image SHA caused the new Pod to enter `ErrImagePull` / `ImagePullBackOff`. Restoring the valid SHA `5857e68489d6931810ce03170db3480d67b0eda1` in Git restored the rollout; the final Application was `Synced` / `Healthy`.
 
 ## Local application endpoint
 
-The staging application is exposed at `http://app.lab` through Traefik and the MetalLB address `192.168.56.60`. The endpoint returned `HTTP 200 OK` in the lab verification.
+The staging application is exposed at `http://app.lab` through Traefik and MetalLB address `192.168.56.60`. The endpoint returned `HTTP 200 OK` from NGINX `1.30.8`. The final page showed Application Version `1.0.3`, Pipeline ID `3`, and source commit `5857e68489d6931810ce03170db3480d67b0eda1`.

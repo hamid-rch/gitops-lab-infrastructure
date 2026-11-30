@@ -85,13 +85,17 @@ The `gitlab/source-app` and `gitlab/app-gitops` directories are presentation cop
 - Argo CD is installed and its private GitOps repository connection reports `Successful`.
 - MetalLB assigns `192.168.56.60` to Traefik.
 - GitLab CE, Registry, and Group Runner are running.
-- Runner smoke test, source validation, image build, and Registry push passed.
-- Both Kubernetes nodes successfully pulled and ran the private SHA-tagged application image.
-- Argo CD Application `nginx-staging` is `Synced` and `Healthy`.
-- Two NGINX replicas are running across the two nodes.
-- `http://app.lab` returned `HTTP 200 OK` and served the expected build metadata.
+- Runner smoke test passed with the Docker executor (`docker version`, `docker info`, and `docker run --rm hello-world`).
+- The Source Repository pipeline completed all three jobs: `validate`, `build-and-push`, and `update-gitops`.
+- Pipeline `3` built and pushed the image tagged with source commit `5857e68489d6931810ce03170db3480d67b0eda1`.
+- The `update-gitops` job committed the new image reference to `app-gitops` (`66a84d0`, `chore(gitops): update image to 5857e684`).
+- Argo CD detected the GitOps commit and completed the Kubernetes rollout automatically; no direct Kubernetes deployment command is used by CI.
+- Argo CD Application `nginx-staging` is `Synced` and `Healthy` with automated sync, `selfHeal`, and `prune` enabled.
+- Two NGINX replicas are running, observed across the Master and Worker nodes.
+- `http://app.lab` returned `HTTP 200 OK` from NGINX `1.30.8` and displayed Application Version `1.0.3`, Pipeline ID `3`, and the source commit SHA.
+- The `selfHeal`, `prune`, and invalid-image recovery acceptance scenarios were completed successfully. The terminal transcript for the self-heal check was cleared, but its successful result was confirmed during the lab run.
 
-The remaining CI/CD work is to automate the image-tag update commit from the Source Repository pipeline into the GitOps Repository, then demonstrate `selfHeal`, `prune`, and recovery from an invalid image tag.
+The main CI-to-GitOps-to-Argo CD delivery path and the three requested recovery/reconciliation scenarios are now implemented and verified. Remaining submission work is documentation/evidence packaging and the 10–15 minute walkthrough video.
 
 ## Quick start
 

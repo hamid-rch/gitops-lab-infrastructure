@@ -30,6 +30,26 @@ Open `http://localhost:8080`.
 
 ## CI behavior
 
-The current `.gitlab-ci.yml` has `validate` and `build` stages. It validates the Dockerfile and required template placeholders, builds the NGINX image, validates the rendered page, and pushes it to GitLab Container Registry with the full `CI_COMMIT_SHA` as the image tag.
+The `.gitlab-ci.yml` pipeline has three stages:
 
-**Current boundary:** automatic commit of the new image tag to the separate GitOps repository is the next CI enhancement. The pipeline must not deploy directly to Kubernetes; Argo CD is responsible for deployment reconciliation.
+1. `validate` checks the Dockerfile, HTML template, and required metadata placeholders.
+2. `build-and-push` authenticates with GitLab's predefined Registry variables, builds the NGINX image, validates the rendered page and NGINX configuration, and pushes an immutable image tag using the full `CI_COMMIT_SHA`.
+3. `update-gitops` uses the protected, masked, hidden `GITOPS_REPO_USERNAME` and `GITOPS_REPO_TOKEN` variables to clone the separate `app-gitops` project, update `apps/staging/deployment.yaml` to the new image SHA, and push a Git commit to its `main` branch.
+
+The pipeline does not run `kubectl`, `helm upgrade`, or `argocd app sync`. Argo CD watches the GitOps Repository and is responsible for deployment reconciliation.
+
+## Verified end-to-end run
+
+Pipeline `3` completed all three jobs successfully for source commit:
+
+```text
+5857e68489d6931810ce03170db3480d67b0eda1
+```
+
+It produced image:
+
+```text
+registry.gitlab.lab:5050/devops-gitops-challenge/source-app:5857e68489d6931810ce03170db3480d67b0eda1
+```
+
+The `update-gitops` job pushed commit `66a84d0` to `app-gitops/main`. The deployed page reported Application Version `1.0.3`, Pipeline ID `3`, and the same source commit SHA. The Kubernetes rollout completed successfully and Argo CD reported `Synced` / `Healthy`.

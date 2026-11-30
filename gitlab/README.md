@@ -1,7 +1,7 @@
 # GitLab Omnibus and GitLab Runner
 
-> **Status:** GitLab Omnibus, Container Registry, Group Runner, source Build/Push pipeline, Kubernetes private image pulls, Argo CD repository access, and the staging application are deployed and verified. Automatic CI-to-GitOps image-tag updates and the remaining acceptance demonstrations are pending.
-> **Last reviewed:** 2026-11-29
+> **Status:** GitLab Omnibus, Container Registry, Group Runner, the three-job Source pipeline, automatic GitOps image-tag update, Argo CD reconciliation, and all three requested acceptance scenarios are implemented and verified.
+> **Last reviewed:** 2026-11-30
 > **GitLab edition:** Community Edition (Omnibus Docker image)
 
 This directory documents GitLab Omnibus, the integrated Container Registry, GitLab Runner, the two separate GitLab projects, and the CI-to-GitOps hand-off. The project source snapshots are included alongside this guide under `source-app/` and `app-gitops/` for GitHub presentation. GitLab setup and runtime remain on the self-managed GitLab CE instance in the private lab.
@@ -13,7 +13,7 @@ The lab uses a self-managed GitLab CE Omnibus instance in a Docker container on 
 - `source-app`: application source, Dockerfile, validation/tests, and `.gitlab-ci.yml`.
 - `app-gitops`: Kubernetes desired state and the Argo CD Application definition.
 
-The current CI pipeline validates the NGINX application, builds an image, and pushes an immutable full-commit-SHA tag to GitLab Container Registry. The next CI enhancement is to commit that tag into `app-gitops`; this automatic hand-off has not yet been implemented. Argo CD already has read-only access to `app-gitops` and currently reconciles the staging manifests. CI must not deploy directly to Kubernetes.
+The Source pipeline has three stages: `validate`, `build-and-push`, and `update-gitops`. It validates the NGINX application, builds and pushes an image tagged with the full source commit SHA, then uses a narrowly scoped Project Access Token to commit the new image reference to `app-gitops`. Argo CD detects that Git change and reconciles the staging manifests. The pipeline does not deploy directly to Kubernetes.
 
 ## 2. VM inventory and local names
 
@@ -427,7 +427,7 @@ devops-gitops-challenge/
     └── README.md
 ```
 
-The Source Repository contains the application and its CI pipeline. The GitOps Repository contains only the desired Kubernetes state. They are separate Git histories. The controlled CI write from `source-app` to update the image tag in `app-gitops` is the remaining pipeline integration step.
+The Source Repository contains the application and its CI pipeline. The GitOps Repository contains only the desired Kubernetes state. They are separate Git histories. The `update-gitops` job in `source-app` uses a Project Access Token with `write_repository` scope to update the image tag in `app-gitops`; the token is stored as protected, masked, and hidden CI/CD variables in `source-app`.
 
 ## 10. CI/CD flow and boundaries
 
@@ -448,12 +448,11 @@ flowchart LR
     INGRESS -.-> USER[Local app hostname]
 ```
 
-The pipeline currently validates the source, authenticates to the Registry, builds an image, and pushes a full-commit-SHA tag. The next planned job will commit the new image tag to the GitOps Repository. This update job is not yet implemented. The pipeline must not run `kubectl apply`, `helm upgrade`, or `argocd app sync` to deploy the application. Argo CD is the reconciler responsible for applying the GitOps Repository's desired state.
+The pipeline validates the source, authenticates to the Registry, builds an image, and pushes a full-commit-SHA tag. Its `update-gitops` job then commits the new image tag to the GitOps Repository. The pipeline does not run `kubectl apply`, `helm upgrade`, or `argocd app sync` to deploy the application. Argo CD is the reconciler responsible for applying the GitOps Repository's desired state.
 
 ## 11. Important network integration notes
 
-- VM `/etc/hosts` entries do not automatically become DNS entries inside Kubernetes Pods.
-- CoreDNS was updated with a `hosts` entry mapping `gitlab.lab` and `registry.gitlab.lab` to `192.168.56.40`. Resolution from a temporary Pod in `argocd` was verified. VM `/etc/hosts` entries do not automatically become DNS entries inside Kubernetes Pods.
+- VM `/etc/hosts` entries do not automatically become DNS entries inside Kubernetes Pods. CoreDNS was updated with a `hosts` entry mapping `gitlab.lab` and `registry.gitlab.lab` to `192.168.56.40`; resolution from a temporary Pod in `argocd` was verified.
 - Both Kubernetes nodes use `/etc/containerd/certs.d/registry.gitlab.lab:5050/hosts.toml` for the HTTP Registry endpoint. The `gitlab-registry-pull` Secret in `staging` supplies read-only Registry credentials to the workload.
 - Argo CD reads the private `app-gitops` repository using the `app-gitops-repo` repository Secret in namespace `argocd`. Its connection status was verified as `Successful`.
 - Do not expose the private Registry or GitLab instance to the public Internet just to make the lab work. The current scope uses the Host-only lab network.
@@ -517,9 +516,14 @@ Do not use `docker compose down -v` for GitLab or Runner. Do not delete persiste
 - [x] Argo CD Application `nginx-staging` is `Synced` and `Healthy`, with automated sync, `selfHeal`, and `prune` enabled.
 - [x] Staging Deployment has two available replicas on the two Kubernetes nodes.
 - [x] `http://app.lab` returns `HTTP 200 OK` and serves the expected NGINX build metadata.
-- [ ] Source pipeline commits the new image tag to `app-gitops`.
-- [ ] End-to-end automatic image update and Argo CD rollout are demonstrated.
-- [ ] `selfHeal`, `prune`, and invalid-image recovery acceptance scenarios are demonstrated.
+- [x] Source pipeline commits the new image tag to `app-gitops` using the `update-gitops` job.
+- [x] End-to-end automatic image update and Argo CD rollout are demonstrated.
+- [x] `selfHeal` restores the Git-desired replica count after a manual scale change.
+- [x] `prune` removes a temporary ConfigMap after its manifest is deleted from Git.
+- [x] Invalid-image recovery is demonstrated: a missing image tag caused `ImagePullBackOff`, then restoring a valid SHA allowed the rollout to complete.
+- [x] The final Argo CD Application is `Synced` and `Healthy`; `http://app.lab` returns the expected application page.
+
+The terminal transcript for the `selfHeal` check was cleared during the lab session; its successful result was explicitly confirmed by the operator. The `prune` and invalid-image recovery results are represented in the retained command output and are summarized below.
 
 ## 15. Assignment-specific delivery and GitHub presentation
 
@@ -532,7 +536,7 @@ The live projects remain separate in the self-managed GitLab Group `devops-gitop
 
 The nested Git metadata is omitted from the presentation copies; the original Git histories remain in the private GitLab instance. The GitLab UI and Registry are on the private Host-only network. This GitHub presentation copy provides the source files for review but does not provide external access to the running GitLab instance or its Registry.
 
-## 16. Verified implementation record — 2026-11-29
+## 16. Verified implementation record — 2026-11-30
 
 This section records completed work based on successful command output, Pipeline logs, GitLab UI status, Argo CD UI/status, and the HTTP response from the staging application. No token or password values are recorded.
 
@@ -575,27 +579,31 @@ Both were cloned over SSH from the workstation using port `2222`. Their source s
 
 ### 16.5 NGINX application Build and Registry Push
 
-The application uses official NGINX image `nginx:1.30.8`. GitLab CI displays `APP_VERSION`, `COMMIT_SHA`, `PIPELINE_ID`, and `BUILD_TIME` in the HTML page. The `validate` job checks required files and placeholders. The `build-and-push` job authenticates using predefined GitLab Registry variables, builds the image, checks NGINX configuration and the rendered Commit SHA, pushes the full SHA tag, and logs out.
+The application uses official NGINX image `nginx:1.30.8`. GitLab CI displays `APP_VERSION`, `COMMIT_SHA`, `PIPELINE_ID`, and `BUILD_TIME` in the HTML page. The current Source pipeline contains three jobs:
 
-Successful Pipeline commit:
+1. `validate` checks required files and the build-metadata placeholders.
+2. `build-and-push` authenticates with GitLab's predefined Registry variables, builds the image, validates the NGINX configuration and rendered commit SHA, pushes the full `CI_COMMIT_SHA` tag, and logs out.
+3. `update-gitops` clones `app-gitops`, replaces the image tag in `apps/staging/deployment.yaml`, and pushes a GitOps commit. It uses `GITOPS_REPO_USERNAME` and `GITOPS_REPO_TOKEN` CI/CD variables; it does not run Kubernetes deployment commands.
+
+The first successful image build used source commit:
 
 ```text
 4ce344f1caedd414997e9432cd5a5be66e4677ca
 ```
 
-Pushed image:
+The end-to-end verification was then performed by Pipeline `3` for source commit:
 
 ```text
-registry.gitlab.lab:5050/devops-gitops-challenge/source-app:4ce344f1caedd414997e9432cd5a5be66e4677ca
+5857e68489d6931810ce03170db3480d67b0eda1
 ```
 
-Registry manifest-list digest reported by the push:
+The corresponding image reference was:
 
 ```text
-sha256:6c67cf1b90c20001366e2a5aa1c4927368c072266d6c37c5219fc4eabc96753d
+registry.gitlab.lab:5050/devops-gitops-challenge/source-app:5857e68489d6931810ce03170db3480d67b0eda1
 ```
 
-The `validate` and `build-and-push` jobs both completed successfully. The build uses `--pull=false` because the NGINX base image was already present on the Runner VM.
+Pipeline `3` completed `validate`, `build-and-push`, and `update-gitops` successfully. The `update-gitops` job created commit `66a84d0` (`chore(gitops): update image to 5857e684`) in `app-gitops/main`. The build uses `--pull=false` because the NGINX base image was already present on the Runner VM.
 
 ### 16.6 Kubernetes private Registry access
 
@@ -639,15 +647,37 @@ The staging namespace contains:
 - PDB `nginx-demo-pdb`, `minAvailable: 1`.
 - ConfigMap `nginx-demo-config` and demonstration Secret `nginx-demo-secret`.
 
-The workstation maps `app.lab` to `192.168.56.60`. `curl -i http://app.lab` returned `HTTP/1.1 200 OK` and `Server: nginx/1.30.8`. The returned page contained:
+The workstation maps `app.lab` to `192.168.56.60`. `curl -i http://app.lab` returned `HTTP/1.1 200 OK` and `Server: nginx/1.30.8`. The final successful end-to-end run displayed:
 
 ```text
-Application Version: 1.0.2
-Commit SHA: 4ce344f1caedd414997e9432cd5a5be66e4677ca
-Pipeline ID: 2
-Build Time (UTC): 2026-11-28T19:45:28Z
+Application Version: 1.0.3
+Commit SHA: 5857e68489d6931810ce03170db3480d67b0eda1
+Pipeline ID: 3
+Build Time (UTC): 2026-11-30T08:28:14Z
 ```
 
-### 16.9 Remaining work
+The HTTP response was `200 OK` from `nginx/1.30.8`. The Deployment rollout completed successfully, with two ready replicas observed across the Master and Worker nodes. The Argo CD Application remained `Synced` and `Healthy`.
 
-The current Source pipeline does not yet commit a new image tag to `app-gitops`. Therefore, a source change does not yet complete the automatic CI-to-GitOps-to-Argo rollout. The remaining work is to add a narrowly scoped masked CI/CD credential and a GitLab CI job that updates `gitlab/app-gitops/apps/staging/deployment.yaml` in the separate GitLab `app-gitops` project, then validate the Argo CD rollout. The `selfHeal`, `prune`, and invalid-image recovery acceptance scenarios also remain to be demonstrated.
+### 16.9 Automated CI-to-GitOps hand-off
+
+The `update-gitops` job in Pipeline `3` cloned the private `app-gitops` repository, updated the image reference in `apps/staging/deployment.yaml` to the full source SHA, and pushed this commit to `main`:
+
+```text
+66a84d0 chore(gitops): update image to 5857e684
+```
+
+Argo CD detected the new Git commit, synchronized the desired state, and Kubernetes completed the rolling update. This verifies the intended boundary: GitLab CI builds/pushes the image and updates Git; Argo CD applies the desired state to Kubernetes.
+
+### 16.10 Acceptance scenarios
+
+#### Self-heal
+
+The Deployment was manually scaled from the Git-desired replica count of `2` to `3`. Argo CD `selfHeal` restored the Deployment to `2` replicas. The operator confirmed the test succeeded; the terminal transcript for this particular check was cleared and was not retained in the evidence pasted into the session.
+
+#### Prune
+
+A temporary ConfigMap named `prune-test` was added to `apps/staging` and pushed to `app-gitops`. It appeared in namespace `staging`. The manifest was then removed from Git and pushed. Argo CD pruned the ConfigMap; a subsequent `kubectl get configmap prune-test -n staging` returned `NotFound`, while `nginx-staging` remained `Synced` and `Healthy`.
+
+#### Invalid-image failure and recovery
+
+The Deployment image tag was temporarily changed to a non-existent SHA. The new Pod entered `ErrImagePull` and then `ImagePullBackOff`, while the old ready replicas remained available during the failed rollout. The Deployment manifest was restored to the valid image SHA `5857e68489d6931810ce03170db3480d67b0eda1` and pushed to Git. Argo CD synchronized the correction; `kubectl rollout status deployment/nginx-demo -n staging --timeout=300s` completed successfully. The final Application state was `Synced` / `Healthy`, both replicas were `Running`, and `http://app.lab` continued to show version `1.0.3` and the valid commit SHA.
